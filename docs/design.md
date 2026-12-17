@@ -2,7 +2,7 @@
 
 Status: Draft for engineering review
 
-Implementation status: the first regional controller supports a single PostgreSQL 17 instance with direct Pod/PVC management. See [current scope and test commands](../README.md#implemented-scope). The HA, global coordination, and operation protocols below remain design requirements.
+Implementation status: regional PostgreSQL 17 management, native replication/HA, switchover/rejoin and S3 backup/recovery are implemented with direct Pod/PVC management. See [current scope and test commands](../README.md#implemented-scope), [regional HA](regional-ha.md) and [backup/recovery](backup-restore.md). Global coordination and the remaining workflows below are design requirements.
 
 Date: 2026-11-03
 

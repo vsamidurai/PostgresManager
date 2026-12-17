@@ -19,6 +19,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(GroupVersion,
 		&PostgresCluster{}, &PostgresClusterList{},
 		&PostgresOperation{}, &PostgresOperationList{},
+		&PostgresBackup{}, &PostgresBackupList{},
+		&PostgresBackupRepository{}, &PostgresBackupRepositoryList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

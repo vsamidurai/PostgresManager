@@ -68,17 +68,26 @@ func Validate(c *pgv1.PostgresCluster) error {
 		return fmt.Errorf("multiple instances require the managed replication profile")
 	}
 	if p := c.Spec.Replication; p != nil {
-		if c.Spec.Bootstrap.InitDB.Checksums != nil && !*c.Spec.Bootstrap.InitDB.Checksums {
+		if c.Spec.Bootstrap.InitDB != nil && c.Spec.Bootstrap.InitDB.Checksums != nil && !*c.Spec.Bootstrap.InitDB.Checksums {
 			return fmt.Errorf("managed replication requires data checksums")
 		}
-		if c.Spec.Instances < 2 || c.Spec.Instances > 5 || (p.Mode != "Synchronous" && p.Mode != "Asynchronous") || (p.DataLossPolicy != "Lossless" && p.DataLossPolicy != "AllowPotentialDataLoss") || p.CredentialsSecretRef.Name == "" || p.TLSSecretRef.Name == "" {
+		if c.Spec.Instances < 1 || c.Spec.Instances > 5 || (p.Mode == "Synchronous" && c.Spec.Instances < 2) || (p.Mode != "Synchronous" && p.Mode != "Asynchronous") || (p.DataLossPolicy != "Lossless" && p.DataLossPolicy != "AllowPotentialDataLoss") || p.CredentialsSecretRef.Name == "" || p.TLSSecretRef.Name == "" {
 			return fmt.Errorf("invalid managed replication profile")
 		}
 	}
 	if c.Spec.Postgres.MajorVersion != 17 || c.Spec.Postgres.Image == "" {
 		return fmt.Errorf("a PostgreSQL 17 image is required")
 	}
-	if c.Spec.Bootstrap.InitDB.SuperuserSecretRef.Name == "" {
+	if (c.Spec.Bootstrap.InitDB == nil) == (c.Spec.Bootstrap.Restore == nil) {
+		return fmt.Errorf("exactly one bootstrap source is required")
+	}
+	if c.Spec.Backup != nil && c.Spec.Replication == nil {
+		return fmt.Errorf("backups require the managed instance profile")
+	}
+	if c.Spec.Bootstrap.Restore != nil && c.Spec.Backup == nil {
+		return fmt.Errorf("restore requires a new backup archive configuration")
+	}
+	if SuperuserSecret(c) == "" {
 		return fmt.Errorf("bootstrap superuser Secret reference is required")
 	}
 	if c.Spec.DeletionPolicy != "Retain" {
@@ -156,7 +165,7 @@ func Pod(c *pgv1.PostgresCluster) *corev1.Pod {
 		args = append(args, "-c", key+"="+string(c.Spec.Postgres.Parameters[key]))
 	}
 	initArgs := "--auth-host=scram-sha-256"
-	if c.Spec.Bootstrap.InitDB.Checksums == nil || *c.Spec.Bootstrap.InitDB.Checksums {
+	if c.Spec.Bootstrap.InitDB == nil || c.Spec.Bootstrap.InitDB.Checksums == nil || *c.Spec.Bootstrap.InitDB.Checksums {
 		initArgs += " --data-checksums"
 	}
 	return &corev1.Pod{
@@ -185,7 +194,7 @@ func Pod(c *pgv1.PostgresCluster) *corev1.Pod {
 				{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: n.PVC}}},
 				{Name: "socket", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 				{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-				{Name: "bootstrap", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: c.Spec.Bootstrap.InitDB.SuperuserSecretRef.Name, DefaultMode: ptr.To(int32(0440)), Items: []corev1.KeyToPath{{Key: "password", Path: "password"}}}}},
+				{Name: "bootstrap", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: SuperuserSecret(c), DefaultMode: ptr.To(int32(0440)), Items: []corev1.KeyToPath{{Key: "password", Path: "password"}}}}},
 			},
 		},
 	}
@@ -199,4 +208,14 @@ func Service(c *pgv1.PostgresCluster, headless bool) *corev1.Service {
 		s.Spec.ClusterIP = corev1.ClusterIPNone
 	}
 	return s
+}
+
+func SuperuserSecret(c *pgv1.PostgresCluster) string {
+	if c.Spec.Bootstrap.Restore != nil {
+		return c.Spec.Bootstrap.Restore.SuperuserSecretRef.Name
+	}
+	if c.Spec.Bootstrap.InitDB != nil {
+		return c.Spec.Bootstrap.InitDB.SuperuserSecretRef.Name
+	}
+	return ""
 }

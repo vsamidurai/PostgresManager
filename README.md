@@ -8,8 +8,8 @@ The implementation manages regional PostgreSQL 17 clusters using direct Pods and
 
 ## Implemented scope
 
-- A namespaced `postgres.example.com/v1alpha1` CRD with defaults, validation, and a status subresource.
-- One writable primary. The single-instance profile uses `postgres:17-bookworm`; the regional HA profile uses the image built from `Dockerfile.postgres` and supports two to five instances, with scale-up only.
+- Namespaced `postgres.example.com/v1alpha1` CRDs with defaults, validation, and a status subresource.
+- One writable primary. The single-instance profile uses `postgres:17-bookworm`; the regional HA profile uses the image built from `Dockerfile.postgres` and supports one to five asynchronous instances or two to five synchronous instances, with scale-up only.
 - Synchronous replication to one explicitly named standby, or asynchronous replication. Lossless promotion requires WAL evidence; accepting possible loss never waives fencing.
 - Native instance supervision, a durable per-volume authority journal, serialized promotion, identity-bound fencing receipts, and an API-loss watchdog. An unreachable or paused writer blocks takeover until shutdown can be verified.
 - `PostgresOperation` resources for switchover and explicit rejoin. Rejoin retains the old data directory and builds a fresh standby. Missing-Pod repair requires an unused verified fence; missing PVCs are never recreated.
@@ -18,9 +18,10 @@ The implementation manages regional PostgreSQL 17 clusters using direct Pods and
 - Durable bootstrap records, Pod/PVC UID checks, and a data-volume identity marker. Reusing a cluster name creates a new storage identity.
 - PVC expansion when the StorageClass allows it, without replacing the Pod. Status waits for reported capacity and filesystem expansion; this is not yet an AWS CSI certification.
 - Readiness, availability and blocked conditions, plus replication health for HA; controller leader election, generated RBAC, and deployment manifests. Single-instance clusters reconcile on resource events; HA also polls for health. Watches cache only managed Pods, PVCs, Services, and ConfigMaps. Bootstrap and identity checks use direct API reads.
-- Retained PVCs and user-owned Secrets when a cluster is deleted.
+- Encrypted S3 full backups and continuous WAL archiving with pgBackRest, identity-bound backup requests, and verified restore/PITR into new clusters. See [backup and recovery](docs/backup-restore.md).
+- Retained PVCs, backup metadata/artifacts and user-owned Secrets when a cluster is deleted.
 
-This remains a development implementation. Infrastructure fencing of unreachable nodes, global controllers, cross-region replication, scale-down, image/configuration updates, backup/restore, application roles and password rotation are not implemented. Initial configuration is immutable except storage growth and HA scale-up. Updating a password Secret does not rotate the database password. See [regional HA behavior and limits](docs/regional-ha.md).
+This remains a development implementation. Infrastructure fencing of unreachable nodes, global controllers, cross-region replication, scale-down, image/configuration updates, backup scheduling/expiration, GCS/Azure repositories, application roles and password rotation are not implemented. Initial configuration is immutable except storage growth and HA scale-up. Updating a password Secret does not rotate the database password. See [regional HA behavior and limits](docs/regional-ha.md).
 
 If an established Pod, PVC, or authority record disappears, the controller holds recovery unless the explicit HA repair protocol has sufficient fencing evidence. It does not recreate an empty database or assume an old process has stopped. The kubelet can restart a container within its existing Pod; an HA writer manager restart fences the old term before any promotion. An interrupted initial resource-creation request can require investigation if its outcome cannot be established. Definitively rejected creates, such as quota or admission rejections, retry after a persisted 30-second delay. An uncertain response never authorizes recreating a missing Pod or PVC.
 
@@ -28,13 +29,14 @@ The API group is provisional and must be replaced with a project-controlled doma
 
 ## Build and test
 
-Requirements: Go 1.26+, `make`, and network access for Go modules and test tools. The end-to-end test additionally needs a running Docker engine, `kubectl`, and `openssl`.
+Requirements: Go 1.26+, `make`, and network access for Go modules and test tools. The end-to-end test additionally needs a running Docker engine, `kubectl`, and `openssl`; the backup suite also uses `jq`.
 
 ```sh
 make build
 make test
 make test-e2e
 make test-e2e-ha
+make test-e2e-backup
 make verify
 make security
 ```
@@ -52,6 +54,8 @@ make security
 
 `make test-e2e-ha` creates a separate four-node Kind cluster. It exercises TLS streaming, database scale-up, primary crash and promotion, retained-data rejoin, switchover, fenced Pod replacement, paused-node refusal, API-loss shutdown, controller restart and fenced deletion. Both scripts remove their clusters and never use the caller's current context. These tests do not certify cloud infrastructure fencing, multi-region failover or a CSI driver.
 
+`make test-e2e-backup` adds an isolated TLS S3 store and exercises full backup verification, exact recovery targets, outages, corruption, missing WAL, controller restart, failover during backup and restore after source deletion. The test store is built from pinned official source modules. The suite removes its cluster and uses its own kubeconfig. It does not validate AWS IAM/STS or cloud storage.
+
 Hosts already running several clusters can exhaust their inotify instance limit before another Kind node starts. See [Kind's troubleshooting guidance](https://kind.sigs.k8s.io/docs/user/known-issues/#pod-errors-due-to-too-many-open-files) if node startup reports `Too many open files`.
 
 ### CI checks
@@ -66,6 +70,7 @@ Hosts already running several clusters can exhaust their inotify instance limit 
 | Go vulnerability check | Reachable Go vulnerabilities reported by `govulncheck`; this does not scan operating-system packages in container images. |
 | Kind (single-instance) | Builds the operator image and exercises bootstrap, leader changes, crash recovery and retention. |
 | Kind (regional-ha) | Builds both images and exercises replication, fencing, failover, partitions and rejoin. |
+| Kind (regional-backup) | Builds the operator, PostgreSQL/pgBackRest and S3 test images; exercises archives, backup, restore/PITR and failure recovery. |
 | CI required | Passes only when every preceding check succeeds; skipped or cancelled dependencies do not pass. |
 
 After this workflow is merged, require **`CI required`** in the protection rule or ruleset for `main`. Adding the workflow alone does not enable branch protection. No path filters suppress this check, and `merge_group` supports a future merge queue.
@@ -110,6 +115,7 @@ Deleting a `PostgresCluster` retains its PVCs and user Secrets. The single-insta
 | [System design](docs/design.md) | Architecture, ownership, safety rules, replication, operational workflows, security, and provider boundaries. |
 | [API design](docs/api.md) | Proposed resources, field semantics, admission rules, status, and illustrative manifests. |
 | [Postgres design](docs/postgres.md) | Database process management, HA behavior, and the evaluated implementation choices. |
+| [Backup and recovery](docs/backup-restore.md) | Implemented S3 repository API, backup requests, cloning, PITR and retention limits. |
 | [Regional HA](docs/regional-ha.md) | Implemented protocol, deployment, recovery operations and limitations. |
 
 The design documents describe the broader target architecture. Their global examples remain proposals. Use the [single-instance sample](config/samples/postgrescluster.yaml), [regional HA sample](config/samples/postgrescluster-ha.yaml), and [Go API types](api/v1alpha1/postgrescluster_types.go) for the supported subset.

@@ -1,6 +1,6 @@
 # Regional replication, HA and recovery
 
-The opt-in `spec.replication` profile runs the native Go instance manager as PostgreSQL's parent process. Regional controllers and the instance manager ship from this repository; no second PostgreSQL operator or Patroni deployment is required. This profile currently supports PostgreSQL 17 in one Kubernetes cluster, two to five instances, and scale-up. It must be selected at creation.
+The opt-in `spec.replication` profile runs the native Go instance manager as PostgreSQL's parent process. Regional controllers and the instance manager ship from this repository; no second PostgreSQL operator or Patroni deployment is required. This profile currently supports PostgreSQL 17 in one Kubernetes cluster, one to five asynchronous instances or two to five synchronous instances, and scale-up. A single instance has no failover candidate. It must be selected at creation.
 
 ## Authority and fencing
 
@@ -31,7 +31,7 @@ Promotion follows these steps:
 
 Guarantees cover transactions using the configured durability policy. PostgreSQL superusers and applications that override `synchronous_commit` can weaken that policy. Operator administrators, database superusers and the managed images are trusted. This is crash/partition fault handling, not a Byzantine consensus protocol.
 
-Physical slots reserve WAL for assigned replicas. `wal_keep_size=256MB` and `max_slot_wal_keep_size=1GB` bound portions of retention; they are not a total disk-usage cap. A replica that loses required WAL needs explicit rejoin. Archive recovery and WAL-volume management are future work.
+Physical slots reserve WAL for assigned replicas. `wal_keep_size=256MB` and `max_slot_wal_keep_size=1GB` bound portions of retention; they are not a total disk-usage cap. A replica that loses required WAL needs explicit rejoin. Optional S3 archiving and recovery into a new cluster are described in [backup and recovery](backup-restore.md). WAL-volume management remains future work.
 
 ## Deploy
 
@@ -84,4 +84,4 @@ Deleting the cluster first revokes all members, waits for operation-specific shu
 
 `make test` includes real API admission/controller tests and race-enabled protocol/journal/instance tests. `make test-e2e-ha` uses real PostgreSQL in an isolated multi-node Kind cluster to exercise replication, strict synchronous commit waits, postmaster crashes and kills, manager restart, switchover, retained-data rejoin, fenced Pod replacement, partition refusal, both asynchronous loss policies and fenced deletion. CI runs the HA suite separately from the legacy single-instance suite.
 
-These are development tests, not certification of arbitrary kernels, storage systems, hypervisors or infrastructure fences. Cross-region authority, planned membership-policy changes, image updates, major upgrades, backup archives, scale-down and provider fencing remain outside this implementation.
+These are development tests, not certification of arbitrary kernels, storage systems, hypervisors or infrastructure fences. Cross-region authority, planned membership-policy changes, image updates, major upgrades, scheduled backups and retention, scale-down and provider fencing remain outside this implementation.

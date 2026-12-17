@@ -77,7 +77,7 @@ func newFixture(t *testing.T, secret bool) *fixture {
 	must(t, testClient.Create(ctx, ns))
 	c := &pgv1.PostgresCluster{ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: ns.Name}, Spec: pgv1.PostgresClusterSpec{
 		Region: "local", Postgres: pgv1.PostgresSpec{},
-		Bootstrap: pgv1.BootstrapSpec{InitDB: pgv1.InitDBSpec{SuperuserSecretRef: pgv1.SecretReference{Name: "bootstrap"}}},
+		Bootstrap: pgv1.BootstrapSpec{InitDB: &pgv1.InitDBSpec{SuperuserSecretRef: pgv1.SecretReference{Name: "bootstrap"}}},
 		Storage:   pgv1.StorageSpec{Data: pgv1.DataStorageSpec{Size: "1Gi"}},
 	}}
 	must(t, testClient.Create(ctx, c))

@@ -333,7 +333,7 @@ func (r *PostgresClusterReconciler) saveState(ctx context.Context, cm *corev1.Co
 
 func (r *PostgresClusterReconciler) checkSecret(ctx context.Context, c *pgv1.PostgresCluster) error {
 	secret := &corev1.Secret{}
-	err := r.reader().Get(ctx, types.NamespacedName{Namespace: c.Namespace, Name: c.Spec.Bootstrap.InitDB.SuperuserSecretRef.Name}, secret)
+	err := r.reader().Get(ctx, types.NamespacedName{Namespace: c.Namespace, Name: postgres.SuperuserSecret(c)}, secret)
 	if err != nil {
 		return fmt.Errorf("bootstrap Secret is not accessible: %w", err)
 	}

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
+	"github.com/vsamidurai/PostgresManager/internal/backup"
 	"github.com/vsamidurai/PostgresManager/internal/instance"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -15,6 +18,15 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "archive-push" || os.Args[1] == "archive-get") {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if err := backup.ArchiveCommand(ctx, os.Args[1], os.Args[2:]); err != nil {
+			slog.Error("WAL archive command failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	parameters := map[string]string{}
 	allowed := map[string]bool{"max_connections": true, "shared_buffers": true, "work_mem": true, "maintenance_work_mem": true, "effective_cache_size": true, "log_min_duration_statement": true, "log_statement": true, "log_connections": true}
 	flag.Func("parameter", "Initial PostgreSQL parameter", func(value string) error {

@@ -9,7 +9,9 @@ import (
 // +kubebuilder:validation:XValidation:rule="has(self.replication) || self.instances == 1",message="multiple instances require the managed replication profile"
 // +kubebuilder:validation:XValidation:rule="has(self.replication) == has(oldSelf.replication)",message="replication must be selected when creating the cluster"
 // +kubebuilder:validation:XValidation:rule="!has(self.replication) || self.replication.mode != 'Synchronous' || self.instances >= 2",message="synchronous replication requires at least two instances"
-// +kubebuilder:validation:XValidation:rule="!has(self.replication) || self.instances >= 2",message="managed HA requires at least two instances"
+// +kubebuilder:validation:XValidation:rule="!has(self.backup) || has(self.replication)",message="backups require the managed instance profile"
+// +kubebuilder:validation:XValidation:rule="has(self.backup) == has(oldSelf.backup)",message="backups must be selected at creation"
+// +kubebuilder:validation:XValidation:rule="!has(self.bootstrap.restore) || has(self.backup)",message="restore requires a new backup archive configuration"
 type PostgresClusterSpec struct {
 	// Region is descriptive in this regional implementation.
 	// +kubebuilder:validation:MinLength=1
@@ -24,9 +26,11 @@ type PostgresClusterSpec struct {
 	// Replication selects the native instance manager at cluster creation.
 	// +optional
 	Replication *RegionalReplicationSpec `json:"replication,omitempty"`
-	Postgres    PostgresSpec             `json:"postgres"`
-	Bootstrap   BootstrapSpec            `json:"bootstrap"`
-	Storage     StorageSpec              `json:"storage"`
+	// +optional
+	Backup    *ClusterBackupSpec `json:"backup,omitempty"`
+	Postgres  PostgresSpec       `json:"postgres"`
+	Bootstrap BootstrapSpec      `json:"bootstrap"`
+	Storage   StorageSpec        `json:"storage"`
 	// Resources are fixed at bootstrap until controlled replacement is implemented.
 	// +kubebuilder:default={}
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="resource changes require a future replacement operation"
@@ -77,8 +81,12 @@ type PostgresSpec struct {
 type PostgresParameterValue string
 
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="bootstrap is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.initdb) != has(self.restore)",message="exactly one of initdb or restore is required"
 type BootstrapSpec struct {
-	InitDB InitDBSpec `json:"initdb"`
+	// +optional
+	InitDB *InitDBSpec `json:"initdb,omitempty"`
+	// +optional
+	Restore *RestoreSpec `json:"restore,omitempty"`
 }
 
 type InitDBSpec struct {

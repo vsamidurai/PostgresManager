@@ -3,6 +3,7 @@ package ha
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -132,5 +133,35 @@ func TestLSNComparisonUsesBothHalves(t *testing.T) {
 		if _, err := LSN(v); err == nil {
 			t.Fatalf("invalid LSN accepted: %q", v)
 		}
+	}
+}
+
+func TestBackupAuthorityValidation(t *testing.T) {
+	for _, invalid := range []string{"missing-config", "invalid-config", "future-term", "missing-deadline", "missing-attempt", "invalid-name"} {
+		t.Run(invalid, func(t *testing.T) {
+			s, _ := fixture()
+			s.BackupConfigHash = strings.Repeat("a", 64)
+			s.Backup = &BackupRequest{Name: "daily", UID: "request", AttemptID: "attempt", Term: 1, Deadline: time.Now().Add(time.Minute)}
+			if err := s.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			switch invalid {
+			case "missing-config":
+				s.BackupConfigHash = ""
+			case "invalid-config":
+				s.BackupConfigHash = strings.Repeat("z", 64)
+			case "future-term":
+				s.Backup.Term = 2
+			case "missing-deadline":
+				s.Backup.Deadline = time.Time{}
+			case "missing-attempt":
+				s.Backup.AttemptID = ""
+			case "invalid-name":
+				s.Backup.Name = "invalid/name"
+			}
+			if s.Validate() == nil {
+				t.Fatal("invalid backup authority accepted")
+			}
+		})
 	}
 }

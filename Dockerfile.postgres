@@ -8,6 +8,10 @@ COPY cmd/ cmd/
 RUN CGO_ENABLED=0 go build -trimpath -o /instance ./cmd/instance
 
 FROM postgres:17-bookworm
+ARG PGBACKREST_VERSION=2.60.0-1.pgdg12+1
+RUN apt-get update && apt-get install -y --no-install-recommends pgbackrest=${PGBACKREST_VERSION} \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /instance /usr/local/bin/postgres-manager-instance
+RUN ln -s postgres-manager-instance /usr/local/bin/postgres-manager-pgbackrest
 USER 999:999
 ENTRYPOINT ["/usr/local/bin/postgres-manager-instance"]

@@ -1,0 +1,18 @@
+apiVersion: postgres.example.com/v1alpha1
+kind: PostgresBackupRepository
+metadata:
+  name: s3
+  namespace: databases
+spec:
+  engine: PgBackRest
+  type: S3
+  s3:
+    bucket: replace-with-existing-bucket
+    region: eu-west-1
+    endpoint: s3.eu-west-1.amazonaws.com
+    prefix: postgres
+    authentication: Secret
+    credentialsSecretRef:
+      name: backup-s3
+  encryptionSecretRef:
+    name: backup-encryption
