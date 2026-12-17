@@ -50,6 +50,30 @@ spec:
           spec:
             description: PostgresClusterSpec describes a regional PostgreSQL cluster.
             properties:
+              backup:
+                properties:
+                  repositoryRef:
+                    description: ObjectIdentity prevents a deleted and recreated resource
+                      from being adopted.
+                    properties:
+                      name:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      uid:
+                        maxLength: 64
+                        pattern: ^[a-zA-Z0-9-]+$
+                        type: string
+                    required:
+                    - name
+                    - uid
+                    type: object
+                required:
+                - repositoryRef
+                type: object
+                x-kubernetes-validations:
+                - message: backup configuration must be selected at creation
+                  rule: self == oldSelf
               bootstrap:
                 properties:
                   initdb:
@@ -71,12 +95,83 @@ spec:
                     required:
                     - superuserSecretRef
                     type: object
-                required:
-                - initdb
+                  restore:
+                    properties:
+                      backupRef:
+                        description: ObjectIdentity prevents a deleted and recreated
+                          resource from being adopted.
+                        properties:
+                          name:
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          uid:
+                            maxLength: 64
+                            pattern: ^[a-zA-Z0-9-]+$
+                            type: string
+                        required:
+                        - name
+                        - uid
+                        type: object
+                      superuserSecretRef:
+                        properties:
+                          name:
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      target:
+                        default:
+                          type: BackupEnd
+                        description: |-
+                          RecoveryTarget always names a finite target; no missing WAL can be mistaken
+                          for an instruction to promote at the currently available end of an archive.
+                        properties:
+                          inclusive:
+                            default: true
+                            type: boolean
+                          timeline:
+                            format: int64
+                            maximum: 4294967295
+                            minimum: 1
+                            type: integer
+                          type:
+                            default: BackupEnd
+                            enum:
+                            - BackupEnd
+                            - Time
+                            - LSN
+                            type: string
+                          value:
+                            maxLength: 64
+                            minLength: 1
+                            type: string
+                        type: object
+                        x-kubernetes-validations:
+                        - message: Time and LSN require value and explicit timeline;
+                            BackupEnd uses verified backup metadata
+                          rule: (self.type == 'BackupEnd') == (!has(self.value) &&
+                            !has(self.timeline))
+                        - message: recovery target requires value and timeline
+                          rule: self.type == 'BackupEnd' || (has(self.value) && has(self.timeline))
+                      timeoutSeconds:
+                        default: 3600
+                        format: int32
+                        maximum: 86400
+                        minimum: 30
+                        type: integer
+                    required:
+                    - backupRef
+                    - superuserSecretRef
+                    type: object
                 type: object
                 x-kubernetes-validations:
                 - message: bootstrap is immutable
                   rule: self == oldSelf
+                - message: exactly one of initdb or restore is required
+                  rule: has(self.initdb) != has(self.restore)
               deletionPolicy:
                 default: Retain
                 enum:
@@ -298,8 +393,12 @@ spec:
             - message: synchronous replication requires at least two instances
               rule: '!has(self.replication) || self.replication.mode != ''Synchronous''
                 || self.instances >= 2'
-            - message: managed HA requires at least two instances
-              rule: '!has(self.replication) || self.instances >= 2'
+            - message: backups require the managed instance profile
+              rule: '!has(self.backup) || has(self.replication)'
+            - message: backups must be selected at creation
+              rule: has(self.backup) == has(oldSelf.backup)
+            - message: restore requires a new backup archive configuration
+              rule: '!has(self.bootstrap.restore) || has(self.backup)'
           status:
             properties:
               authorityTerm:

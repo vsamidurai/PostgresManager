@@ -12,7 +12,7 @@ import (
 func cluster() *pgv1.PostgresCluster {
 	return &pgv1.PostgresCluster{ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "databases", UID: "first-incarnation"}, Spec: pgv1.PostgresClusterSpec{
 		Region: "local", Instances: 1, Postgres: pgv1.PostgresSpec{MajorVersion: 17, Image: "postgres:17-bookworm"},
-		Bootstrap: pgv1.BootstrapSpec{InitDB: pgv1.InitDBSpec{SuperuserSecretRef: pgv1.SecretReference{Name: "bootstrap"}}},
+		Bootstrap: pgv1.BootstrapSpec{InitDB: &pgv1.InitDBSpec{SuperuserSecretRef: pgv1.SecretReference{Name: "bootstrap"}}},
 		Storage:   pgv1.StorageSpec{Data: pgv1.DataStorageSpec{Size: "1Gi", AccessMode: corev1.ReadWriteOnce}}, DeletionPolicy: "Retain",
 	}}
 }

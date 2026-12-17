@@ -1,0 +1,15 @@
+# Isolated test service only. Official MinIO release images/binaries are no
+# longer published at their former endpoints; build checksum-verified modules.
+FROM golang:1.26 AS builder
+ENV CGO_ENABLED=0 GOBIN=/out
+RUN go install github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648 \
+    && go install github.com/minio/mc@v0.0.0-20250813083541-7394ce0dd2a8
+RUN mkdir /out/licenses \
+    && cp /go/pkg/mod/github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648/LICENSE /out/licenses/minio \
+    && cp /go/pkg/mod/github.com/minio/mc@v0.0.0-20250813083541-7394ce0dd2a8/LICENSE /out/licenses/mc
+
+FROM debian:bookworm-slim
+COPY --from=builder /out/minio /out/mc /usr/local/bin/
+COPY --from=builder /out/licenses /usr/share/licenses/minio/
+USER 1000:1000
+ENTRYPOINT ["/usr/local/bin/minio"]

@@ -27,16 +27,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func newHAFixture(t *testing.T) *fixture {
+func newHAFixture(t *testing.T, configure ...func(*pgv1.PostgresCluster)) *fixture {
 	t.Helper()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "pg-ha-"}}
 	must(t, testClient.Create(t.Context(), ns))
 	c := &pgv1.PostgresCluster{ObjectMeta: metav1.ObjectMeta{Name: "ha", Namespace: ns.Name}, Spec: pgv1.PostgresClusterSpec{
 		Region: "local", Instances: 2, Postgres: pgv1.PostgresSpec{Image: "postgres-manager-postgres:dev"},
-		Bootstrap:   pgv1.BootstrapSpec{InitDB: pgv1.InitDBSpec{SuperuserSecretRef: pgv1.SecretReference{Name: "bootstrap"}}},
+		Bootstrap:   pgv1.BootstrapSpec{InitDB: &pgv1.InitDBSpec{SuperuserSecretRef: pgv1.SecretReference{Name: "bootstrap"}}},
 		Storage:     pgv1.StorageSpec{Data: pgv1.DataStorageSpec{Size: "1Gi"}},
 		Replication: &pgv1.RegionalReplicationSpec{CredentialsSecretRef: pgv1.SecretReference{Name: "replication"}, TLSSecretRef: pgv1.SecretReference{Name: "tls"}},
 	}}
+	for _, setup := range configure {
+		setup(c)
+	}
 	must(t, testClient.Create(t.Context(), c))
 	for _, name := range []string{"bootstrap", "replication"} {
 		must(t, testClient.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns.Name}, Data: map[string][]byte{"password": []byte("test-password")}}))

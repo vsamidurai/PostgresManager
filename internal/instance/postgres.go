@@ -234,6 +234,15 @@ func (a *Manager) config(s ha.State, localOnly bool) error {
 		delete(values, "primary_conninfo")
 		delete(values, "primary_slot_name")
 	}
+	if a.cfg.Backup != nil {
+		values["archive_mode"] = "on"
+		// pgBackRest checks that archive_command identifies its integration.
+		values["archive_command"] = "/usr/local/bin/postgres-manager-pgbackrest archive-push %p"
+		values["archive_timeout"] = "60s"
+		if localOnly {
+			values["archive_mode"] = "off"
+		}
+	}
 	keys := []string{}
 	for k := range values {
 		keys = append(keys, k)

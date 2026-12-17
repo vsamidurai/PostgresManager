@@ -11,6 +11,7 @@ import (
 	"time"
 
 	pgv1 "github.com/vsamidurai/PostgresManager/api/v1alpha1"
+	"github.com/vsamidurai/PostgresManager/internal/backup"
 	"github.com/vsamidurai/PostgresManager/internal/ha"
 	"github.com/vsamidurai/PostgresManager/internal/postgres"
 	corev1 "k8s.io/api/core/v1"
@@ -68,7 +69,7 @@ func (r *PostgresClusterReconciler) checkHASecrets(ctx context.Context, c *pgv1.
 	return nil
 }
 
-func (r *PostgresClusterReconciler) haMember(ctx context.Context, c *pgv1.PostgresCluster, cm *corev1.ConfigMap, s *ha.State, index int) error {
+func (r *PostgresClusterReconciler) haMember(ctx context.Context, c *pgv1.PostgresCluster, cm *corev1.ConfigMap, s *ha.State, index int, backupConfig *backup.Config) error {
 	m := &s.Members[index]
 	key := func(name string) types.NamespacedName {
 		return types.NamespacedName{Namespace: c.Namespace, Name: name}
@@ -147,6 +148,7 @@ func (r *PostgresClusterReconciler) haMember(ctx context.Context, c *pgv1.Postgr
 			return err
 		}
 		pod = postgres.HAPod(c, *m, string(cm.UID))
+		postgres.ConfigureBackupPod(pod, c, backupConfig)
 		if err := controllerutil.SetControllerReference(c, pod, r.Scheme); err != nil {
 			return err
 		}
@@ -276,7 +278,33 @@ func (r *PostgresClusterReconciler) haStatus(ctx context.Context, c *pgv1.Postgr
 			}
 		}
 	}
+	if c.Spec.Bootstrap.Restore != nil {
+		restoreStatus, restoreReason, message := metav1.ConditionFalse, "Restoring", "Recovering the requested backup and WAL target before exposing the writer"
+		if available {
+			restoreStatus, restoreReason, message = metav1.ConditionTrue, "Recovered", "Recovery completed into a new database incarnation"
+		}
+		if o := obs[s.Primary]; o.Role == "Restoring" && o.Message != "" {
+			restoreReason, message = "RestoreBlocked", o.Message
+			if reason == "Reconciled" {
+				reason = "RestoreBlocked"
+			}
+		}
+		meta.SetStatusCondition(&c.Status.Conditions, metav1.Condition{Type: "RestoreReady", Status: restoreStatus, Reason: restoreReason, Message: message, ObservedGeneration: c.Generation})
+	}
 	ready := reason == "Reconciled" && available && c.Status.ReadyInstances == c.Spec.Instances
+	if c.Spec.Backup != nil {
+		o := obs[s.Primary]
+		status := metav1.ConditionFalse
+		archiveReason := "AwaitingArchiving"
+		if available && ha.Fresh(o, r.now()) && o.ArchiveStatus == "Ready" {
+			status = metav1.ConditionTrue
+			archiveReason = "Archiving"
+		}
+		if o.ArchiveStatus == "Failed" {
+			archiveReason = "ArchiveFailed"
+		}
+		meta.SetStatusCondition(&c.Status.Conditions, metav1.Condition{Type: "ArchivingReady", Status: status, Reason: archiveReason, Message: "Archive status observed from the current primary; last archived WAL: " + o.LastArchivedWAL, ObservedGeneration: c.Generation})
+	}
 	for kind, value := range map[string]bool{"Ready": ready, "Available": available, "ReplicationHealthy": ready, "Blocked": reason != "Reconciled"} {
 		status := metav1.ConditionFalse
 		if value {

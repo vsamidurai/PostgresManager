@@ -40,7 +40,7 @@ test-unit:
 
 test-integration: manifests $(ENVTEST)
 	mkdir -p $(TEST_OUTPUT)
-	KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/envtest -p path)" go test -race -count=1 -tags=integration -covermode=atomic -coverpkg=./internal/controller,./internal/postgres,./internal/ha -coverprofile=$(TEST_OUTPUT)/integration.coverage.out -v ./internal/controller
+	KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/envtest -p path)" go test -race -count=1 -tags=integration -covermode=atomic -coverpkg=./internal/controller,./internal/postgres,./internal/ha,./internal/backup -coverprofile=$(TEST_OUTPUT)/integration.coverage.out -v ./internal/controller
 
 .PHONY: verify verify-fmt verify-modules verify-generated verify-manifests lint lint-workflows security
 verify: verify-fmt verify-modules verify-generated vet lint lint-workflows verify-manifests
@@ -99,9 +99,12 @@ docker-build:
 test-e2e: manifests
 	bash hack/e2e.sh
 
-.PHONY: test-e2e-ha postgres-image
+.PHONY: test-e2e-ha test-e2e-backup postgres-image
 test-e2e-ha: manifests
 	bash hack/e2e-ha.sh
+
+test-e2e-backup: manifests
+	bash hack/e2e-backup.sh
 
 postgres-image:
 	docker build -f Dockerfile.postgres -t postgres-manager-postgres:dev .

@@ -7,30 +7,32 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Journal lives outside PGDATA so base backups cannot overwrite authority.
 // FenceTerm inhibits writable starts at or below that term, across restarts.
 type Journal struct {
-	ClusterUID      string       `json:"clusterUID"`
-	ControlUID      string       `json:"controlUID"`
-	Instance        string       `json:"instance"`
-	PVCUID          string       `json:"pvcUID"`
-	PodUID          string       `json:"podUID"`
-	MaxTerm         int64        `json:"maxTerm"`
-	FenceTerm       int64        `json:"fenceTerm"`
-	WriterTerm      int64        `json:"writerTerm"`
-	PolicyTerm      int64        `json:"policyTerm"`
-	SyncMember      string       `json:"syncMember,omitempty"`
-	SystemID        string       `json:"systemID,omitempty"`
-	Timeline        int64        `json:"timeline,omitempty"`
-	Initialized     bool         `json:"initialized,omitempty"`
-	RejoinOperation string       `json:"rejoinOperation,omitempty"`
-	RejoinIntent    string       `json:"rejoinIntent,omitempty"`
-	PreparedTerm    int64        `json:"preparedTerm,omitempty"`
-	PreparedLSN     string       `json:"preparedLSN,omitempty"`
-	FollowTerm      int64        `json:"followTerm,omitempty"`
-	Fence           *Observation `json:"fence,omitempty"`
+	RestoreStartedAt time.Time    `json:"restoreStartedAt,omitempty"`
+	ClusterUID       string       `json:"clusterUID"`
+	ControlUID       string       `json:"controlUID"`
+	Instance         string       `json:"instance"`
+	PVCUID           string       `json:"pvcUID"`
+	PodUID           string       `json:"podUID"`
+	MaxTerm          int64        `json:"maxTerm"`
+	FenceTerm        int64        `json:"fenceTerm"`
+	WriterTerm       int64        `json:"writerTerm"`
+	PolicyTerm       int64        `json:"policyTerm"`
+	SyncMember       string       `json:"syncMember,omitempty"`
+	SystemID         string       `json:"systemID,omitempty"`
+	Timeline         int64        `json:"timeline,omitempty"`
+	Initialized      bool         `json:"initialized,omitempty"`
+	RejoinOperation  string       `json:"rejoinOperation,omitempty"`
+	RejoinIntent     string       `json:"rejoinIntent,omitempty"`
+	PreparedTerm     int64        `json:"preparedTerm,omitempty"`
+	PreparedLSN      string       `json:"preparedLSN,omitempty"`
+	FollowTerm       int64        `json:"followTerm,omitempty"`
+	Fence            *Observation `json:"fence,omitempty"`
 }
 
 type envelope struct {

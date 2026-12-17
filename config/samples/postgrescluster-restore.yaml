@@ -1,0 +1,36 @@
+apiVersion: postgres.example.com/v1alpha1
+kind: PostgresCluster
+metadata:
+  name: recovered
+  namespace: databases
+spec:
+  region: eu-west-1
+  instances: 1
+  postgres:
+    majorVersion: 17
+    image: postgres-manager-postgres:dev
+  replication:
+    mode: Asynchronous
+    dataLossPolicy: Lossless
+    credentialsSecretRef:
+      name: recovered-replication
+    tlsSecretRef:
+      name: recovered-tls
+  backup:
+    repositoryRef:
+      name: s3
+      uid: REPLACE-WITH-REPOSITORY-UID
+  storage:
+    data:
+      size: 10Gi
+  bootstrap:
+    restore:
+      backupRef:
+        name: regional-full
+        uid: REPLACE-WITH-BACKUP-UID
+      superuserSecretRef:
+        name: recovered-bootstrap
+      timeoutSeconds: 3600
+      target:
+        type: BackupEnd
+  deletionPolicy: Retain

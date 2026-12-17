@@ -3,13 +3,16 @@
 package ha
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/vsamidurai/PostgresManager/internal/backup"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
@@ -48,22 +51,24 @@ type Request struct {
 // State is written only by regional controllers using resourceVersion CAS.
 // Its Kubernetes UID is pinned into every database Pod and volume journal.
 type State struct {
-	Version            int          `json:"version"`
-	ClusterUID         string       `json:"clusterUID"`
-	ContractHash       string       `json:"contractHash"`
-	Term               int64        `json:"term"`
-	Phase              string       `json:"phase"`
-	Primary            string       `json:"primary"`
-	SyncMember         string       `json:"syncMember,omitempty"`
-	SystemID           string       `json:"systemID,omitempty"`
-	Timeline           int64        `json:"timeline,omitempty"`
-	Members            []Member     `json:"members"`
-	Operation          string       `json:"operation,omitempty"`
-	Target             string       `json:"target,omitempty"`
-	Request            *Request     `json:"request,omitempty"`
-	CompletedOperation string       `json:"completedOperation,omitempty"`
-	CompletedOutcome   string       `json:"completedOutcome,omitempty"`
-	Fence              *Observation `json:"fence,omitempty"`
+	BackupConfigHash   string         `json:"backupConfigHash,omitempty"`
+	Backup             *BackupRequest `json:"backup,omitempty"`
+	Version            int            `json:"version"`
+	ClusterUID         string         `json:"clusterUID"`
+	ContractHash       string         `json:"contractHash"`
+	Term               int64          `json:"term"`
+	Phase              string         `json:"phase"`
+	Primary            string         `json:"primary"`
+	SyncMember         string         `json:"syncMember,omitempty"`
+	SystemID           string         `json:"systemID,omitempty"`
+	Timeline           int64          `json:"timeline,omitempty"`
+	Members            []Member       `json:"members"`
+	Operation          string         `json:"operation,omitempty"`
+	Target             string         `json:"target,omitempty"`
+	Request            *Request       `json:"request,omitempty"`
+	CompletedOperation string         `json:"completedOperation,omitempty"`
+	CompletedOutcome   string         `json:"completedOutcome,omitempty"`
+	Fence              *Observation   `json:"fence,omitempty"`
 	// GrantFence remains attached to a new writer for its entire term.
 	GrantFence     *Observation `json:"grantFence,omitempty"`
 	ForkLSN        string       `json:"forkLSN,omitempty"`
@@ -76,24 +81,35 @@ type State struct {
 // acknowledgement is published after a durable journal barrier and verified
 // PostgreSQL exit. Heartbeat age never substitutes for that acknowledgement.
 type Observation struct {
-	ClusterUID    string    `json:"clusterUID"`
-	ControlUID    string    `json:"controlUID"`
-	Instance      string    `json:"instance"`
-	PodUID        string    `json:"podUID"`
-	PVCUID        string    `json:"pvcUID"`
-	Term          int64     `json:"term"`
-	Role          string    `json:"role"`
-	SystemID      string    `json:"systemID,omitempty"`
-	Timeline      int64     `json:"timeline,omitempty"`
-	ReplayLSN     string    `json:"replayLSN,omitempty"`
-	ReceiveLSN    string    `json:"receiveLSN,omitempty"`
-	FinalLSN      string    `json:"finalLSN,omitempty"`
-	FenceTerm     int64     `json:"fenceTerm,omitempty"`
-	Operation     string    `json:"operation,omitempty"`
-	Stopped       bool      `json:"stopped,omitempty"`
-	CleanShutdown bool      `json:"cleanShutdown,omitempty"`
-	At            time.Time `json:"at"`
-	Message       string    `json:"message,omitempty"`
+	Backup          *backup.Result `json:"backup,omitempty"`
+	ArchiveStatus   string         `json:"archiveStatus,omitempty"`
+	LastArchivedWAL string         `json:"lastArchivedWAL,omitempty"`
+	ClusterUID      string         `json:"clusterUID"`
+	ControlUID      string         `json:"controlUID"`
+	Instance        string         `json:"instance"`
+	PodUID          string         `json:"podUID"`
+	PVCUID          string         `json:"pvcUID"`
+	Term            int64          `json:"term"`
+	Role            string         `json:"role"`
+	SystemID        string         `json:"systemID,omitempty"`
+	Timeline        int64          `json:"timeline,omitempty"`
+	ReplayLSN       string         `json:"replayLSN,omitempty"`
+	ReceiveLSN      string         `json:"receiveLSN,omitempty"`
+	FinalLSN        string         `json:"finalLSN,omitempty"`
+	FenceTerm       int64          `json:"fenceTerm,omitempty"`
+	Operation       string         `json:"operation,omitempty"`
+	Stopped         bool           `json:"stopped,omitempty"`
+	CleanShutdown   bool           `json:"cleanShutdown,omitempty"`
+	At              time.Time      `json:"at"`
+	Message         string         `json:"message,omitempty"`
+}
+
+type BackupRequest struct {
+	Name      string    `json:"name"`
+	UID       string    `json:"uid"`
+	AttemptID string    `json:"attemptID"`
+	Term      int64     `json:"term"`
+	Deadline  time.Time `json:"deadline"`
 }
 
 func (s State) Member(name string) (Member, bool) {
@@ -108,6 +124,17 @@ func (s State) Member(name string) (Member, bool) {
 func (s State) Validate() error {
 	if s.Version != 1 || s.ClusterUID == "" || s.ContractHash == "" || s.Term < 1 || len(s.Members) < 1 || len(s.Members) > 5 {
 		return fmt.Errorf("invalid authority identity or membership")
+	}
+	if s.BackupConfigHash != "" {
+		hash, err := hex.DecodeString(s.BackupConfigHash)
+		if err != nil || len(hash) != 32 {
+			return fmt.Errorf("invalid backup configuration digest")
+		}
+	}
+	if b := s.Backup; b != nil {
+		if s.BackupConfigHash == "" || len(validation.IsDNS1123Subdomain(b.Name)) != 0 || b.UID == "" || len(b.UID) > 64 || b.AttemptID == "" || len(b.AttemptID) > 64 || b.Term < 1 || b.Term > s.Term || b.Deadline.IsZero() {
+			return fmt.Errorf("invalid backup authority request")
+		}
 	}
 	seen := map[string]bool{}
 	for _, m := range s.Members {

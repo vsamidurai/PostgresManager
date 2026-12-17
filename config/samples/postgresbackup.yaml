@@ -1,0 +1,15 @@
+apiVersion: postgres.example.com/v1alpha1
+kind: PostgresBackup
+metadata:
+  name: regional-full
+  namespace: databases
+spec:
+  clusterRef:
+    name: regional
+    uid: REPLACE-WITH-CLUSTER-UID
+  repositoryRef:
+    name: s3
+    uid: REPLACE-WITH-REPOSITORY-UID
+  type: Full
+  timeoutSeconds: 900
+  maxAttempts: 3

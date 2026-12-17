@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/vsamidurai/PostgresManager/internal/backup"
 	"github.com/vsamidurai/PostgresManager/internal/ha"
 	"github.com/vsamidurai/PostgresManager/internal/postgres"
 	corev1 "k8s.io/api/core/v1"
@@ -27,12 +29,15 @@ import (
 )
 
 type Config struct {
+	RestoreTimeoutSeconds                                                                       int
+	Backup                                                                                      *backup.Config
 	Namespace, Instance, ClusterUID, ControlName, ControlUID, PodUID, PVCUID, Headless, DataDir string
 	Parameters                                                                                  map[string]string
 	Mode                                                                                        string
 }
 
 type Manager struct {
+	backup        backupTask
 	cfg           Config
 	api           client.Client
 	root          string
@@ -50,6 +55,19 @@ type Manager struct {
 }
 
 func New(cfg Config, api client.Client) (*Manager, error) {
+	if cfg.RestoreTimeoutSeconds == 0 {
+		cfg.RestoreTimeoutSeconds = 3600
+	}
+	if cfg.RestoreTimeoutSeconds < 30 || cfg.RestoreTimeoutSeconds > 86400 {
+		return nil, fmt.Errorf("invalid restore deadline")
+	}
+	if cfg.Backup == nil {
+		var err error
+		cfg.Backup, err = backup.LoadConfig()
+		if err != nil {
+			return nil, err
+		}
+	}
 	if cfg.Mode != "Synchronous" && cfg.Mode != "Asynchronous" {
 		return nil, fmt.Errorf("managed replication mode is required")
 	}
@@ -118,6 +136,9 @@ func (a *Manager) readState(ctx context.Context) (ha.State, error) {
 	if err != nil {
 		return s, err
 	}
+	if (a.cfg.Backup == nil && s.BackupConfigHash != "") || (a.cfg.Backup != nil && s.BackupConfigHash != backup.Digest(a.cfg.Backup)) {
+		return s, fmt.Errorf("backup configuration differs from authority")
+	}
 	if (a.cfg.Mode == "Synchronous") != (s.SyncMember != "") || (a.j.PolicyTerm == s.Term && a.j.SyncMember != s.SyncMember) {
 		return s, fmt.Errorf("authority changed the immutable durability policy")
 	}
@@ -176,6 +197,7 @@ func (a *Manager) revoke(term int64) {
 
 func (a *Manager) Run(ctx context.Context) error {
 	defer a.lock.Close()
+	defer a.stopBackup()
 	server := &http.Server{Addr: ":8080", ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -211,6 +233,7 @@ func (a *Manager) Run(ctx context.Context) error {
 				age := time.Since(a.contact)
 				a.contactMu.RUnlock()
 				if age >= ha.AuthorityTimeout {
+					a.cancelBackup()
 					a.ready.Store(false)
 					a.revoke(term)
 					if err := a.pg.stop(); err != nil {
@@ -229,6 +252,7 @@ func (a *Manager) Run(ctx context.Context) error {
 			last = s
 			err = a.step(ctx, s)
 		} else {
+			a.cancelBackup()
 			a.ready.Store(false)
 			if last.Term > 0 && a.revoked.Load() >= last.Term {
 				_, _ = a.fence(context.Background(), last, "self-fence")
@@ -258,7 +282,7 @@ func (a *Manager) observation(s ha.State) ha.Observation {
 }
 
 func (a *Manager) publish(ctx context.Context, o ha.Observation) error {
-	if o.Role == a.lastPublished.Role && o.Term == a.lastPublished.Term && o.Operation == a.lastPublished.Operation && o.Message == a.lastPublished.Message && time.Since(a.lastPublished.At) < 5*time.Second {
+	if o.Role == a.lastPublished.Role && o.Term == a.lastPublished.Term && o.Operation == a.lastPublished.Operation && o.Message == a.lastPublished.Message && o.ArchiveStatus == a.lastPublished.ArchiveStatus && reflect.DeepEqual(o.Backup, a.lastPublished.Backup) && time.Since(a.lastPublished.At) < 5*time.Second {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -285,6 +309,7 @@ func (a *Manager) publish(ctx context.Context, o ha.Observation) error {
 }
 
 func (a *Manager) fence(ctx context.Context, s ha.State, operation string) (ha.Observation, error) {
+	a.cancelBackup()
 	a.ready.Store(false)
 	a.revoke(s.Term)
 	if s.Term > a.j.MaxTerm || a.j.PolicyTerm != s.Term {
@@ -301,6 +326,9 @@ func (a *Manager) fence(ctx context.Context, s ha.State, operation string) (ha.O
 		return ha.Observation{}, err
 	}
 	if err := a.pg.stop(); err != nil {
+		return ha.Observation{}, err
+	}
+	if err := a.stopBackup(); err != nil {
 		return ha.Observation{}, err
 	}
 	a.activeWriter.Store(0)
@@ -327,6 +355,7 @@ func (a *Manager) fence(ctx context.Context, s ha.State, operation string) (ha.O
 }
 
 func (a *Manager) step(ctx context.Context, s ha.State) error {
+	a.cancelInvalidBackup(s)
 	if s.Term > a.j.MaxTerm || a.j.PolicyTerm != s.Term {
 		a.j.MaxTerm = s.Term
 		a.j.PolicyTerm = s.Term
@@ -358,7 +387,17 @@ func (a *Manager) step(ctx context.Context, s ha.State) error {
 	}
 	if !a.j.Initialized {
 		if s.Term == 1 && s.Primary == a.cfg.Instance {
-			if err := a.initialize(ctx, s); err != nil {
+			initialize := a.initialize
+			if a.cfg.Backup != nil && a.cfg.Backup.Restore != nil {
+				initialize = a.restore
+			}
+			if err := initialize(ctx, s); err != nil {
+				if a.cfg.Backup != nil && a.cfg.Backup.Restore != nil {
+					o := a.observation(s)
+					o.Role = "Restoring"
+					o.Message = err.Error()
+					_ = a.publish(ctx, o)
+				}
 				return err
 			}
 		} else {
@@ -557,6 +596,9 @@ func (a *Manager) step(ctx context.Context, s ha.State) error {
 		_, _ = a.fence(ctx, s, "self-fence")
 		return fmt.Errorf("observed role conflicts with authority")
 	}
+	if err := a.backupObservation(ctx, s, &o); err != nil {
+		return err
+	}
 	return a.publish(ctx, o)
 }
 
@@ -600,7 +642,8 @@ func (a *Manager) rejoin(ctx context.Context, s ha.State, operation string) erro
 }
 
 func ConfigFromEnvironment(parameters map[string]string) Config {
-	return Config{Namespace: os.Getenv("PGM_NAMESPACE"), Instance: os.Getenv("PGM_INSTANCE"), ClusterUID: os.Getenv("PGM_CLUSTER_UID"), ControlName: os.Getenv("PGM_CONTROL"), ControlUID: os.Getenv("PGM_CONTROL_UID"), PodUID: os.Getenv("PGM_POD_UID"), PVCUID: os.Getenv("PGM_PVC_UID"), Headless: os.Getenv("PGM_HEADLESS"), DataDir: os.Getenv("PGDATA"), Parameters: parameters, Mode: os.Getenv("PGM_MODE")}
+	timeout, _ := strconv.Atoi(os.Getenv("PGM_RESTORE_TIMEOUT"))
+	return Config{RestoreTimeoutSeconds: timeout, Namespace: os.Getenv("PGM_NAMESPACE"), Instance: os.Getenv("PGM_INSTANCE"), ClusterUID: os.Getenv("PGM_CLUSTER_UID"), ControlName: os.Getenv("PGM_CONTROL"), ControlUID: os.Getenv("PGM_CONTROL_UID"), PodUID: os.Getenv("PGM_POD_UID"), PVCUID: os.Getenv("PGM_PVC_UID"), Headless: os.Getenv("PGM_HEADLESS"), DataDir: os.Getenv("PGDATA"), Parameters: parameters, Mode: os.Getenv("PGM_MODE")}
 }
 
 // Ensure an accidentally whitespace-padded identity is not used as a DNS name.

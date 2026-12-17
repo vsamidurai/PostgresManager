@@ -7,6 +7,7 @@ import (
 	"time"
 
 	pgv1 "github.com/vsamidurai/PostgresManager/api/v1alpha1"
+	"github.com/vsamidurai/PostgresManager/internal/backup"
 	"github.com/vsamidurai/PostgresManager/internal/ha"
 	"github.com/vsamidurai/PostgresManager/internal/postgres"
 	corev1 "k8s.io/api/core/v1"
@@ -38,8 +39,12 @@ func (r *PostgresClusterReconciler) reconcileHA(ctx context.Context, c *pgv1.Pos
 	if err := postgres.Validate(c); err != nil {
 		return r.haStatus(ctx, c, ha.State{}, nil, "InvalidSpec", err.Error())
 	}
+	backupConfig, err := r.ensureBackupConfig(ctx, c)
+	if err != nil && c.DeletionTimestamp.IsZero() {
+		return r.haStatus(ctx, c, ha.State{}, nil, "BackupConfigurationUnavailable", err.Error())
+	}
 	cm := &corev1.ConfigMap{}
-	err := r.reader().Get(ctx, types.NamespacedName{Namespace: c.Namespace, Name: postgres.HAControlName(c)}, cm)
+	err = r.reader().Get(ctx, types.NamespacedName{Namespace: c.Namespace, Name: postgres.HAControlName(c)}, cm)
 	if apierrors.IsNotFound(err) {
 		if controllerutil.ContainsFinalizer(c, finalizer) {
 			return r.haStatus(ctx, c, ha.State{}, nil, "RecoveryRequired", "Regional authority record is missing")
@@ -48,6 +53,9 @@ func (r *PostgresClusterReconciler) reconcileHA(ctx context.Context, c *pgv1.Pos
 			return ctrl.Result{}, nil
 		}
 		s := ha.State{Version: 1, ClusterUID: string(c.UID), ContractHash: postgres.ContractHash(c), Term: 1, Phase: ha.Running, Primary: postgres.InstanceNames(c, 1).Instance}
+		if backupConfig != nil {
+			s.BackupConfigHash = backup.Digest(backupConfig)
+		}
 		for i := 1; i <= int(c.Spec.Instances); i++ {
 			s.Members = append(s.Members, ha.Member{Name: postgres.InstanceNames(c, i).Instance})
 		}
@@ -71,6 +79,9 @@ func (r *PostgresClusterReconciler) reconcileHA(ctx context.Context, c *pgv1.Pos
 	s, err := ha.Decode(cm.Data["state.json"])
 	if err != nil || s.ClusterUID != string(c.UID) || s.ContractHash != postgres.ContractHash(c) || ((c.Spec.Replication.Mode == "Synchronous") != (s.SyncMember != "")) {
 		return r.haStatus(ctx, c, s, nil, "RecoveryRequired", "Regional authority state is invalid or belongs to another contract")
+	}
+	if c.DeletionTimestamp.IsZero() && ((backupConfig != nil && s.BackupConfigHash != backup.Digest(backupConfig)) || (backupConfig == nil && s.BackupConfigHash != "")) {
+		return r.haStatus(ctx, c, s, nil, "RecoveryRequired", "Frozen backup configuration differs from authority")
 	}
 	if err := r.haLabels(ctx, c, cm, s.Members[0].Name); err != nil {
 		return ctrl.Result{}, err
@@ -103,6 +114,17 @@ func (r *PostgresClusterReconciler) reconcileHA(ctx context.Context, c *pgv1.Pos
 	}
 	if !c.DeletionTimestamp.IsZero() {
 		return r.deleteHA(ctx, c, cm, s, observations)
+	}
+	if s.Backup != nil {
+		b := &pgv1.PostgresBackup{}
+		err := r.reader().Get(ctx, types.NamespacedName{Namespace: c.Namespace, Name: s.Backup.Name}, b)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
+		}
+		if err != nil || string(b.UID) != s.Backup.UID || !b.DeletionTimestamp.IsZero() || b.Status.Phase == "Succeeded" || b.Status.Phase == "Failed" || !r.now().Before(s.Backup.Deadline) {
+			s.Backup = nil
+			return ctrl.Result{}, r.saveHA(ctx, cm, s)
+		}
 	}
 	// Retain the reservation until its terminal status is durable. A lost
 	// status response must never let a later request erase completion evidence.
@@ -273,7 +295,7 @@ func (r *PostgresClusterReconciler) reconcileHA(ctx context.Context, c *pgv1.Pos
 		return ctrl.Result{}, err
 	}
 	for i := range s.Members {
-		if err := r.haMember(ctx, c, cm, &s, i); err != nil {
+		if err := r.haMember(ctx, c, cm, &s, i, backupConfig); err != nil {
 			if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
 				return ctrl.Result{}, err
 			}

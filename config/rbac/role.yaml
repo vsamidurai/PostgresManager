@@ -69,6 +69,26 @@ rules:
 - apiGroups:
   - postgres.example.com
   resources:
+  - postgresbackuprepositories
+  - postgresbackups
+  - postgresoperations
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - postgres.example.com
+  resources:
+  - postgresbackuprepositories/status
+  - postgresbackups/status
+  - postgresclusters/status
+  - postgresoperations/status
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - postgres.example.com
+  resources:
   - postgresclusters
   verbs:
   - get
@@ -81,22 +101,6 @@ rules:
   - postgresclusters/finalizers
   verbs:
   - update
-- apiGroups:
-  - postgres.example.com
-  resources:
-  - postgresclusters/status
-  - postgresoperations/status
-  verbs:
-  - get
-  - patch
-- apiGroups:
-  - postgres.example.com
-  resources:
-  - postgresoperations
-  verbs:
-  - get
-  - list
-  - watch
 - apiGroups:
   - rbac.authorization.k8s.io
   resources:
